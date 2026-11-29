@@ -274,7 +274,9 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             const modeName = STATE.mode === 'TREE' ? '聚合 (圣诞树)' : (STATE.mode === 'SCATTER' ? '散开 (星云)' : '抓取照片');
             const tip = (typeof IS_MOBILE !== 'undefined' && IS_MOBILE) ? ' · 拖动旋转 / 双指缩放' : '';
             const cam = (typeof camHint === 'function') ? camHint() : '';
-            const mp = (typeof handLandmarker !== 'undefined' && handLandmarker) ? '' : ' · ⏳手势模型加载中';
+            const _st = window.__mpStage || '';
+            const _mpMap = { 'loading-wasm': '⏳下载手势引擎…', 'wasm-ready': '⏳引擎就绪·加载模型…', 'creating-gpu': '⏳初始化GPU…', 'creating-cpu': '⏳初始化CPU…', 'error': '⚠️手势模型加载失败(按F12看)' };
+            const mp = (typeof handLandmarker !== 'undefined' && handLandmarker) ? '' : ' · ' + (_mpMap[_st] || '⏳手势模型加载中');
             const text = '状态: ' + modeName + tip + cam + mp;
             if (hint.innerText !== text) hint.innerText = text;
         }
@@ -528,13 +530,29 @@ window.addEventListener('keydown', (e) => {
 
         async function initMediaPipe() {
             await startCamera();
+            const setStage = (s) => { window.__mpStage = s; try { refreshHint(); } catch (e) {} };
+            setStage('loading-wasm');
             try {
                 const v = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
+                setStage('wasm-ready');
                 const opts = (delegate) => ({ baseOptions: { modelAssetPath: "./vendor/models/hand_landmarker.task", delegate: delegate }, runningMode: "VIDEO", numHands: 1 });
-                try { handLandmarker = await HandLandmarker.createFromOptions(v, opts("GPU")); }
-                catch (errGPU) { console.warn('GPU delegate failed, retry CPU', errGPU); handLandmarker = await HandLandmarker.createFromOptions(v, opts("CPU")); }
+                setStage('creating-gpu');
+                try {
+                    handLandmarker = await Promise.race([
+                        HandLandmarker.createFromOptions(v, opts("GPU")),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error('GPU timeout 10s')), 10000))
+                    ]);
+                    setStage('ready-gpu');
+                    console.log('[MediaPipe] ready (GPU)');
+                } catch (errGPU) {
+                    console.warn('GPU unusable, fallback CPU', errGPU);
+                    setStage('creating-cpu');
+                    handLandmarker = await HandLandmarker.createFromOptions(v, opts("CPU"));
+                    setStage('ready-cpu');
+                    console.log('[MediaPipe] ready (CPU)');
+                }
                 predictWebcam();
-            } catch (e) { console.warn('hand model failed', e); }
+            } catch (e) { setStage('error'); console.warn('hand model failed', e); }
         }
 
         (function bindCamRetry() {
